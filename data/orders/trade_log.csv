@@ -68,3 +68,4 @@ timestamp,symbol,strategy,signal,side,qty,limit_price,client_order_id,status,fil
 2026-12-01T14:45:32.405938+00:00,AAPL,sma,1,,0,,,signal_unchanged,,,
 2026-12-02T14:45:39.161867+00:00,AAPL,sma,1,,0,,,signal_unchanged,,,
 2026-12-03T14:45:40.393626+00:00,AAPL,sma,1,,0,,,signal_unchanged,,,
+2026-12-04T14:45:44.892709+00:00,AAPL,sma,0,sell,54,348.36,AAPL-sma-2026-12-04,filled,54,349.613704,2026-12-04T14:45:43.356981+00:00
