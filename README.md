@@ -76,6 +76,7 @@ public/                 # src/dashboard/build_dashboard.py's output -- gitignore
                         # committed, exists only transiently on the runner before Pages upload
 
 .github/workflows/      # run_daily.yml, eod_summary.yml, intraday_check.yml, publish_dashboard.yml -- see "Automation" below
+                        # plus orb_*.yml (six ORB jobs) -- see "Live Trading (ORB ...)"
 
 tests/                  # NOTE: this is a strategy research/prototyping area, not pytest unit tests
   bar_permute.py         # Monte Carlo permutation testing utility shared by every strategy below
@@ -185,6 +186,19 @@ The second live strategy (also **paper**). It's an intraday **Opening Range Brea
 | 14:30 | `python -m src.trading.orb.force_flat` | sell every intraday position (30 min before the close) |
 | 14:45 | `python -m src.trading.orb.macro_entry` | the session before NFP/FOMC/CPI: buy TQQQ or SQQQ to hold overnight (`orb-macro`) |
 | 15:15 | `python -m src.trading.orb.eod_summary` | equity, day/total PnL, drawdown, what's held overnight (once per day) |
+
+**Scheduling** works exactly like the SMA bot's (see "Automation" below): each job has a `workflow_dispatch`-only workflow, called by a cron-job.org entry set to **America/Chicago**, weekdays only. After the job, the workflow commits `data/orb/` back and republishes the dashboard through the shared `publish_dashboard.yml`. Each has its own concurrency group, so ORB jobs never queue behind the SMA bot's.
+
+| cron-job.org (America/Chicago, Mon-Fri) | Workflow | Concurrency group |
+|---|---|---|
+| 08:45 | `orb_overnight_exit.yml` | `orb-overnight-exit` |
+| 09:30, 10:30, 11:30, 12:30 (four entries) | `orb_signal_and_entry.yml` | `orb-entry` |
+| 13:45 | `orb_overnight_extend.yml` | `orb-overnight-extend` |
+| 14:30 | `orb_force_flat.yml` | `orb-force-flat` |
+| 14:45 | `orb_macro_entry.yml` | `orb-macro-entry` |
+| 15:15 | `orb_eod_summary.yml` | `orb-eod-summary` |
+
+**Secrets** to add in the repo settings (Settings -> Secrets and variables -> Actions): `ORB_ALPACA_API_KEY`, `ORB_ALPACA_API_SECRET` (the ORB paper account) and `NTFY_TOPIC_ORB`. The existing `ALPACA_API_KEY` / `ALPACA_API_SECRET` are still used for market data.
 
 Every job starts the same way (`common.preflight()`): reconcile state with the broker, stop if halted, stop if the market is closed (logged as `market_closed`).
 

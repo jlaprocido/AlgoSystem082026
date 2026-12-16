@@ -1,0 +1,79 @@
+name: ORB EOD Summary
+
+# ORB leveraged-ETF strategy (src/trading/orb/). Sends the ORB account's end-of-day equity / PnL / drawdown notification (after the close).
+# Triggered by cron-job.org calling workflow_dispatch at 3:15pm America/Chicago (GitHub's own
+# schedule: ran hours late, so there is no cron: here). Trades the separate ORB paper account.
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: write
+  pages: write
+  id-token: write
+
+concurrency:
+  group: "orb-eod-summary"
+  cancel-in-progress: false
+
+jobs:
+  eod-summary:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+
+      - uses: actions/setup-python@v7.0.0
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          pip install -e .
+
+      - name: Run ORB eod summary
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
+          ORB_ALPACA_API_KEY: ${{ secrets.ORB_ALPACA_API_KEY }}
+          ORB_ALPACA_API_SECRET: ${{ secrets.ORB_ALPACA_API_SECRET }}
+          NTFY_TOPIC_ORB: ${{ secrets.NTFY_TOPIC_ORB }}
+        run: python -m src.trading.orb.eod_summary
+
+      # Same persistence step as run_daily.yml (see the comment there): runners are ephemeral, so
+      # data/orb/ (trade log, positions, scan metrics, halt/dedup state) is committed back, with a
+      # fetch+rebase retry loop for when another workflow pushed first. trade_log.csv merges with
+      # merge=union (.gitattributes); a real conflict on a JSON state file drops this run's state
+      # commit rather than failing the job.
+      - name: Persist ORB state
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git config merge.union.driver "git merge-file --union %A %O %B"
+          git add data/orb/
+          if git diff --cached --quiet; then
+            echo "No state changes to commit."
+            exit 0
+          fi
+          git commit -m "orb: update state [skip ci]"
+
+          for i in 1 2 3 4 5; do
+            if git push; then
+              echo "Pushed successfully."
+              exit 0
+            fi
+            echo "Push rejected (attempt $i/5) -- another run or a local push landed first. Fetching and rebasing..."
+            git fetch origin main
+            if ! git rebase origin/main; then
+              echo "Rebase hit a real conflict -- dropping this run's state commit instead of failing the job."
+              git rebase --abort
+              exit 0
+            fi
+            sleep $((RANDOM % 10 + 1))
+          done
+          echo "Failed to push after 5 attempts -- giving up without failing the job."
+
+  # one Pages build for every strategy's page (see publish_dashboard.yml)
+  publish-dashboard:
+    needs: eod-summary
+    uses: ./.github/workflows/publish_dashboard.yml
+    secrets: inherit
