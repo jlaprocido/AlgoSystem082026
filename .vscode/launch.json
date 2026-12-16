@@ -1,0 +1,35 @@
+{
+    "version": "0.2.0",
+    "configurations": [
+        {
+            "name": "ORB: backtest",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "tests.orb.orb",
+            "cwd": "${workspaceFolder}",
+            "envFile": "${workspaceFolder}/.env",
+            "console": "integratedTerminal",
+            "justMyCode": true
+        },
+        {
+            "name": "ORB: in-sample MCPT",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "tests.orb.insample_orb_mcpt",
+            "cwd": "${workspaceFolder}",
+            "envFile": "${workspaceFolder}/.env",
+            "console": "integratedTerminal",
+            "justMyCode": true
+        },
+        {
+            "name": "ORB: walk-forward MCPT",
+            "type": "debugpy",
+            "request": "launch",
+            "module": "tests.orb.walkforward_orb_mcpt",
+            "cwd": "${workspaceFolder}",
+            "envFile": "${workspaceFolder}/.env",
+            "console": "integratedTerminal",
+            "justMyCode": true
+        }
+    ]
+}

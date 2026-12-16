@@ -40,7 +40,9 @@ env/
 # ============================================================================
 # IDE & EDITORS
 # ============================================================================
-.vscode/
+# .vscode/ is ignored except launch.json, so the shared run/debug configs (tests/orb/) are committed
+.vscode/*
+!.vscode/launch.json
 .idea/
 *.swp
 *.swo

@@ -1,2 +1,3 @@
 -r requirements.txt
 pytest>=8.0.0  # unit tests: python -m pytest tests/unit
+matplotlib>=3.8  # plots in every tests/ research script (plt.show())
