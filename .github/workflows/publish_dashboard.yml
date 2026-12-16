@@ -1,8 +1,8 @@
 name: Publish Dashboard
 
-# Builds the static dashboard and deploys it to GitHub Pages. Called as the last job of
-# run_daily.yml, intraday_check.yml and eod_summary.yml (workflow_call), or run by hand
-# (workflow_dispatch) to refresh the page without trading.
+# Builds the static dashboards (SMA at /, ORB at /orb/) and deploys them to GitHub Pages as one
+# artifact. Called as the last job of run_daily.yml, intraday_check.yml, eod_summary.yml and every
+# orb_*.yml (workflow_call), or run by hand (workflow_dispatch) to refresh without trading.
 #
 # Why this is its own workflow: deploy-pages failed on roughly 1 in 4 runs with "Found 0
 # artifact(s)" -- the artifact had uploaded and finalized a second earlier, but GitHub's
