@@ -69,7 +69,7 @@ data/                   # tracked in git -- see .gitignore's negated patterns an
 public/                 # src/dashboard/build_dashboard.py's output -- gitignored, never
                         # committed, exists only transiently on the runner before Pages upload
 
-.github/workflows/      # run_daily.yml, eod_summary.yml, intraday_check.yml -- see "Automation" below
+.github/workflows/      # run_daily.yml, eod_summary.yml, intraday_check.yml, publish_dashboard.yml -- see "Automation" below
 
 tests/                  # NOTE: this is a strategy research/prototyping area, not pytest unit tests
   bar_permute.py         # Monte Carlo permutation testing utility shared by every strategy below
@@ -161,7 +161,7 @@ The first strategy graduated from `tests/sma/` into live (currently **paper**) e
 
 ## Automation (GitHub Actions)
 
-Three workflows in `.github/workflows/` (`run_daily.yml`, `eod_summary.yml`, `intraday_check.yml`) run the three entrypoints above, each started via `workflow_dispatch` (by cron-job.org, or by hand). Requires three repo secrets: `ALPACA_API_KEY`, `ALPACA_API_SECRET`, `NTFY_TOPIC`.
+Three workflows in `.github/workflows/` (`run_daily.yml`, `eod_summary.yml`, `intraday_check.yml`) run the three entrypoints above (each then calls `publish_dashboard.yml`), each started via `workflow_dispatch` (by cron-job.org, or by hand). Requires three repo secrets: `ALPACA_API_KEY`, `ALPACA_API_SECRET`, `NTFY_TOPIC`.
 
 **Scheduling**: the workflows have no `cron:` of their own. GitHub's `schedule:` trigger is best-effort and UTC-only: logged `run_daily` runs landed 3-7 hours after target and about 29% found the market already closed. Instead, [cron-job.org](https://cron-job.org) calls each workflow's `workflow_dispatch` endpoint (a fine-grained token limited to this repo with Actions write) at the right America/Chicago time, so DST is handled on its side. Targets: `run_daily` 9:45am, `intraday_check` hourly 10am-3pm, `eod_summary` 4:00pm. The same-day order ID (`AAPL-sma-<date>`) and `eod_summary`'s dedup guard protect against a duplicate dispatch.
 
@@ -177,7 +177,7 @@ Three workflows in `.github/workflows/` (`run_daily.yml`, `eod_summary.yml`, `in
 
 **The chart/Total-PnL/Sharpe window starts at the strategy's first trade, not the account's funding date** — `executor.find_strategy_start_date()` reads the trade log for the earliest `filled` order and uses that as the boundary, trimming `risk_manager.get_real_equity_history()`'s output (which itself already strips Alpaca's own padding: every day before the account had *any* activity comes back as a literal `0.0`, not `None`) to start there. This matters because an account can sit funded-but-flat for weeks before the strategy's first real trade — counting that idle stretch as part of "the strategy's performance" would understate a real edge (all those zero-return days dilute Sharpe) and make the buy-and-hold comparison meaningless (the benchmark would show whatever AAPL did while the bot was doing literally nothing). The window is fully dynamic — it's whatever the trade log says today, not a hardcoded range — and both series (strategy and benchmark) always use the identical window so they stay directly comparable.
 
-It's a **build step, not a server**: every one of the three workflows (`run_daily`, `eod_summary`, `intraday_check`) runs it as its last step and publishes the result via `actions/upload-pages-artifact` + `actions/deploy-pages`, so the page refreshes on whatever cadence the workflow that happened to run last dictates — up to roughly hourly during market hours via `intraday_check`. The generated `public/` directory is never committed to the repo (gitignored) — it only exists transiently on the runner between generation and upload.
+It's a **build step, not a server**: `.github/workflows/publish_dashboard.yml` builds the page and deploys it via `actions/upload-pages-artifact` + `actions/deploy-pages`. Each of the three trading workflows (`run_daily`, `eod_summary`, `intraday_check`) calls it as a final job (`workflow_call`), so the page refreshes on whatever cadence the workflow that happened to run last dictates; it can also be run by hand (`workflow_dispatch`) to refresh without trading. It checks out `main` rather than the triggering commit, so it renders the trade log / risk state the trading job just committed. Build and deploy are separate jobs, and the deploy retries once after 30s: `deploy-pages` used to fail on about 1 in 4 runs with "Found 0 artifact(s)" even though the upload had just finalized (GitHub's artifact listing lagging the upload). Deploys share one repo-wide concurrency group (`pages-deploy`) so an older pending deploy is dropped in favor of the newest; the trading jobs themselves keep their own separate groups. The generated `public/` directory is never committed to the repo (gitignored) -- it only exists transiently on the runner between generation and upload.
 
 **One manual step required** (can't be done via a file change): in the repo's Settings → Pages, set **Source** to **"GitHub Actions"** (not the older branch-based option) — this is what makes the `actions/deploy-pages` step have somewhere to publish to. After that, the workflows handle everything else.
 

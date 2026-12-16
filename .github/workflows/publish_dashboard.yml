@@ -1,0 +1,77 @@
+name: Publish Dashboard
+
+# Builds the static dashboard and deploys it to GitHub Pages. Called as the last job of
+# run_daily.yml, intraday_check.yml and eod_summary.yml (workflow_call), or run by hand
+# (workflow_dispatch) to refresh the page without trading.
+#
+# Why this is its own workflow: deploy-pages failed on roughly 1 in 4 runs with "Found 0
+# artifact(s)" -- the artifact had uploaded and finalized a second earlier, but GitHub's
+# artifact listing hadn't caught up yet (eventual consistency, not a version problem).
+# Splitting build and deploy into separate jobs gives the listing time to catch up, and the
+# deploy step retries once after a pause if it still misses. Keeping it in one file means
+# that fix exists once, not copied into every trading workflow.
+on:
+  workflow_call: {}
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      # ref: main, not the triggering commit -- the trading job that just ran committed a new
+      # trade log / risk state to main, and the dashboard should render that, not the
+      # pre-run snapshot the caller was started from
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: main
+
+      - uses: actions/setup-python@v7.0.0
+        with:
+          python-version: "3.12"
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          pip install -e .
+
+      - name: Build dashboard
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
+        run: python -m src.dashboard.build_dashboard
+
+      - uses: actions/configure-pages@v6.0.0
+
+      - uses: actions/upload-pages-artifact@v5.0.0
+        with:
+          path: public
+
+  deploy:
+    needs: build
+    runs-on: ubuntu-latest
+    # one repo-wide group for the deploy only (not the trading jobs, which must never wait on
+    # each other) -- if two deploys overlap, the older pending one is dropped and the newest
+    # dashboard wins, which is exactly what a status page wants
+    concurrency:
+      group: "pages-deploy"
+      cancel-in-progress: false
+    environment:
+      name: github-pages
+      url: ${{ steps.retry.outputs.page_url || steps.first.outputs.page_url }}
+    steps:
+      - uses: actions/deploy-pages@v5.0.1
+        id: first
+        continue-on-error: true
+
+      - name: Wait before retrying deploy
+        if: steps.first.outcome == 'failure'
+        run: sleep 30
+
+      - uses: actions/deploy-pages@v5.0.1
+        id: retry
+        if: steps.first.outcome == 'failure'
