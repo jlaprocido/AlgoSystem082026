@@ -21,9 +21,6 @@ concurrency:
 jobs:
   intraday-check:
     runs-on: ubuntu-latest
-    environment:
-      name: github-pages
-      url: ${{ steps.deployment.outputs.page_url }}
     steps:
       - uses: actions/checkout@v7.0.1
 
@@ -75,17 +72,9 @@ jobs:
           done
           echo "Failed to push after 5 attempts -- giving up without failing the job."
 
-      - name: Build dashboard
-        env:
-          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
-          ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
-        run: python -m src.dashboard.build_dashboard
-
-      - uses: actions/configure-pages@v6.0.0
-
-      - uses: actions/upload-pages-artifact@v5.0.0
-        with:
-          path: public
-
-      - uses: actions/deploy-pages@v5.0.1
-        id: deployment
+  # Dashboard build + Pages deploy live in one reusable workflow, so the deploy-retry fix
+  # (see publish_dashboard.yml) exists once instead of being copied into every workflow.
+  publish-dashboard:
+    needs: intraday-check
+    uses: ./.github/workflows/publish_dashboard.yml
+    secrets: inherit
