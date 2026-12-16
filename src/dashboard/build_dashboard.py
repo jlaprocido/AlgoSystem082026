@@ -75,6 +75,9 @@ PAGE_TEMPLATE = """<!DOCTYPE html>
   .btn:hover {{ opacity: 0.88; color: var(--hero); }}
   .btn--line {{ background: none; color: #fff; border-color: rgba(255,255,255,.7); }}
   .btn--line:hover {{ background: rgba(255,255,255,.12); color: #fff; opacity: 1; }}
+  .strategies {{ margin: 16px 0 0; font-size: 0.95rem; color: #cfe3da; }}
+  .strategies a {{ color: #fff; font-weight: 500; }}
+  .strategies a[aria-current] {{ color: var(--sky); text-decoration: none; }}
 
   main {{ padding: 32px 0 8px; flex: 1; }}
   .halted-banner {{
@@ -135,6 +138,7 @@ PAGE_TEMPLATE = """<!DOCTYPE html>
         <a class="btn" href="{portfolio_url}">&larr; Portfolio</a>
         <a class="btn btn--line" href="{repo_url}">View code</a>
       </div>
+      <p class="strategies">Strategies: <a href="./" aria-current="page">SMA</a> &middot; <a href="./orb/">ORB</a></p>
       <p class="updated">Last updated: {updated_at} UTC</p>
     </div>
   </section>
