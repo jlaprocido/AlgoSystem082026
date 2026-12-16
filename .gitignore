@@ -81,6 +81,10 @@ data/risk/*.json
 !data/risk/halt_state.json
 !data/risk/daily_loss_state.json
 !data/risk/eod_summary_state.json
+# ORB strategy state (src/trading/orb/) -- same reason as above, its own folder so its halt /
+# position files can never collide with the SMA bot's
+!data/orb/trade_log.csv
+!data/orb/.gitkeep
 !data/orders/.gitkeep
 !data/backtest_results/.gitkeep
 !data/cache/.gitkeep

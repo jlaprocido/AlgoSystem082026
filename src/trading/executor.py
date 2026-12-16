@@ -18,15 +18,16 @@ TRADE_LOG_FIELDS = [
 ]
 
 
-def find_strategy_start_date() -> dt.date | None:
+def find_strategy_start_date(log_path: Path = TRADE_LOG_PATH) -> dt.date | None:
     # the account can sit funded-but-flat for a while before the strategy's first real trade
     # (e.g. weeks of $10k doing nothing before the first BUY) -- callers that want to measure
     # the strategy's own performance (not the account's) should start from this date, not from
     # whenever the account happened to be funded. Shared by eod_summary.py and build_dashboard.py.
-    if not TRADE_LOG_PATH.exists():
+    # log_path: each strategy keeps its own trade log (the ORB strategy's is data/orb/trade_log.csv)
+    if not log_path.exists():
         return None
 
-    with open(TRADE_LOG_PATH, newline="") as f:
+    with open(log_path, newline="") as f:
         filled = [row for row in csv.DictReader(f) if row.get("status") == "filled"]
     if not filled:
         return None
@@ -132,11 +133,12 @@ def reconcile_fill(trading_client: TradingClient, order_id, timeout_s: int = 60)
     return order  # type: ignore[reportReturnType]
 
 
-def log_trade(order: Order | None, symbol: str, strategy: str, signal: int | None, note: str = "no_rebalance_needed") -> None:
-    TRADE_LOG_PATH.parent.mkdir(parents=True, exist_ok=True)
-    write_header = not TRADE_LOG_PATH.exists()
+def log_trade(order: Order | None, symbol: str, strategy: str, signal: int | None, note: str = "no_rebalance_needed",
+              log_path: Path = TRADE_LOG_PATH) -> None:
+    log_path.parent.mkdir(parents=True, exist_ok=True)
+    write_header = not log_path.exists()
 
-    with open(TRADE_LOG_PATH, "a", newline="") as f:
+    with open(log_path, "a", newline="") as f:
         writer = csv.DictWriter(f, fieldnames=TRADE_LOG_FIELDS)
         if write_header:
             writer.writeheader()
