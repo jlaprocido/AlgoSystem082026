@@ -7,4 +7,6 @@
 # `git config merge.union.driver "git merge-file --union %A %O %B"` before rebasing/merging --
 # see the "Persist trade log / risk state" step in .github/workflows/*.yml.
 data/orders/trade_log.csv merge=union
+# the ORB strategy's trade log (src/trading/orb/) -- same append-only pattern, same reason
+data/orb/trade_log.csv merge=union
 

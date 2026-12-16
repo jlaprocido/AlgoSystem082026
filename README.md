@@ -45,6 +45,9 @@ src/
                              # PnL + portfolio-stats notification (eod_summary.yml)
     intraday_check.py        # separate entrypoint, runs ~hourly during market hours: the fast
                              # circuit breaker leverage needs (intraday_check.yml)
+    orb/                     # the ORB leveraged-ETF strategy's scheduled jobs (see "Live Trading (ORB ...)"):
+                             # common.py (orders, native trailing stops, state, risk guards),
+                             # signal_and_entry.py, force_flat.py, eod_summary.py
   risk/
     risk_manager.py         # market-hours check, max-drawdown kill switch (persisted halt requiring
                              # manual risk_manager.clear_halt()), daily loss limit (self-clearing),
@@ -65,6 +68,8 @@ data/                   # tracked in git -- see .gitignore's negated patterns an
   risk/daily_loss_state.json   # same-day dedup so intraday_check.py doesn't re-notify hourly
   risk/eod_summary_state.json  # same-day dedup for eod_summary.py, safety net against a manual
                                 # workflow_dispatch on top of the real scheduled run
+  orb/                         # the ORB strategy's own state: trade_log.csv, positions.json,
+                                # scan_metrics.json, halt_state.json, eod_summary_state.json
 
 public/                 # src/dashboard/build_dashboard.py's output -- gitignored, never
                         # committed, exists only transiently on the runner before Pages upload
@@ -158,6 +163,43 @@ The first strategy graduated from `tests/sma/` into live (currently **paper**) e
 **Leverage**: `LEVERAGE_MULTIPLIER` in `src/strategy/aapl_sma.py` is currently `2.0` (2x overnight Reg T margin — this strategy always holds positions across multiple days, so the *intraday* 4x day-trading buying power some accounts get is never actually applicable here, regardless of what it's set to). `executor.get_target_shares` computes the target as `equity * allocation_pct * leverage_multiplier` explicitly, rather than reading `account.buying_power`/`regt_buying_power` directly — those reflect *remaining* capacity after any existing position rather than the intended total target, and Alpaca's own `account.multiplier` can read `4` even on a small paper account (it simulates a >$25k pattern-day-trader account regardless of actual equity; a real live account this size would not get that multiplier at all). Losses scale with leverage exactly as much as gains do — this is *why* `intraday_check.py` exists: without it, a fast intraday move on a 2x position could trigger an Alpaca-forced margin-call liquidation hours before `run_daily.py`'s next scheduled check would ever see it. `MAX_DRAWDOWN_PCT`/`MAX_DAILY_LOSS_PCT` stay valid as equity-percentage limits regardless of leverage, but a levered position hits them faster for the same underlying price move. Margin interest on the borrowed portion is also a real, ongoing cost that isn't modeled anywhere in `apply_slippage` or the backtests.
 
 **A known simplification worth knowing about**: only whole shares are traded (no fractional/`notional` orders), and price/equity are rechecked live on every run, so the exact share count bought/sold can vary slightly day to day even when nothing strategic changed — this is why `run_daily.py` explicitly skips trading when the signal hasn't actually flipped, rather than re-sizing to a fresh target every run.
+
+## Live Trading (ORB leveraged-ETF strategy)
+
+Strategy designed with Greg Draughn (github.com/gregfdraughn), originally in his LeveragedETFOrb repo.
+
+The second live strategy (also **paper**). It's an intraday **Opening Range Breakout** across four sectors, always *long* a 3x ETF: the bull wrapper on an upside breakout, the bear wrapper on a downside one (QQQ -> TQQQ/SQQQ, XLK -> TECL/TECS, XLF -> FAS/FAZ, SOXX -> SOXL/SOXS). The signal rules live in `src/strategy/orb.py` (shared with the backtest in `tests/orb/`, so what trades live is exactly what gets tested); the scheduled jobs live in `src/trading/orb/`.
+
+**The rule**: the opening range is the first 30 minutes (08:30-09:00 CT). A sector fires when its price is outside that range *and* on the same side of VWAP, *and* its opening-range volume is at least 2x its 20-session average (RVOL). If several fire, the highest RVOL wins. One position at a time, sized at 25% of equity in whole shares (about $2,500, i.e. 18-72 shares at current prices on the $10k account).
+
+**Its own Alpaca account.** ORB trades a separate $10k paper account (`ORB_ALPACA_API_KEY` / `ORB_ALPACA_API_SECRET`). Sharing the SMA account would mix buying power (SMA already uses all of it at 2x), let one account-wide drawdown kill switch halt both bots, and blend both into one Sharpe ratio on the dashboard. Market data still uses the main `ALPACA_API_KEY`.
+
+**Intraday jobs** (America/Chicago; the market is open 08:30-15:00 CT):
+
+| CT | Job | What it does |
+|---|---|---|
+| 09:30, 10:30, 11:30, 12:30 | `python -m src.trading.orb.signal_and_entry` | if flat: scan the four sectors, buy the winner, place a 2% trailing stop |
+| 14:30 | `python -m src.trading.orb.force_flat` | sell every intraday position (30 min before the close) |
+| 15:15 | `python -m src.trading.orb.eod_summary` | equity, day/total PnL, drawdown, what's held overnight (once per day) |
+
+Every job starts the same way (`common.preflight()`): reconcile state with the broker, stop if halted, stop if the market is closed (logged as `market_closed`).
+
+**Risk controls:**
+- **Native trailing stop.** The 2% stop is an Alpaca `trailing_stop` order (GTC), not something the bot polls: Alpaca ratchets it up with the price and sells for us between runs. Two consequences: a resting stop *holds* the shares, so every exit cancels the stop first (and waits for the cancel to be confirmed) or the sell is rejected; and because the stop can sell without us, every job first checks `positions.json` against the broker -- a position that's gone means the stop fired, so its fill is logged and the position forgotten. After a stop-out a later scan the same day may re-enter (each buy's `client_order_id` includes the time, so it isn't rejected as a duplicate).
+- **Max drawdown kill switch (15%)**, checked before every entry: flattens everything and writes `data/orb/halt_state.json` -- the ORB bot's own file, so it never halts the SMA bot (or vice versa). Clear it by hand after reviewing:
+  `python -c "from src.risk import risk_manager as rm; from src.trading.orb.common import HALT_PATH; rm.clear_halt(HALT_PATH)"`
+- **Early-close guard.** On early-close days (e.g. 12:00 CT on Christmas Eve) the 14:30 force-flat would run after the bell. So any trading job that runs within 45 minutes of Alpaca's reported close flattens everything instead of doing its normal job.
+- **Partial fills**: a buy that doesn't fully fill within a minute has its remainder canceled; the stop and state use the shares actually bought.
+
+**State files** (`data/orb/`, committed back by the workflows like the SMA bot's):
+- `trade_log.csv` -- same columns as `data/orders/trade_log.csv`; the `strategy` column is the leg (`orb`, `orb-ext`, `orb-macro`). Exits are logged as filled `sell` rows, so realized P&L per leg comes from pairing buys with sells. Rows with no order (`no_signal`, `market_closed`, `halted`, `force_flat`, `max_drawdown_breach_x%`, ...) only record why nothing traded.
+- `positions.json` -- open positions by symbol: leg, qty, entry price/time, the stop's order id, trail %, and whether it's held overnight. `{}` when flat.
+- `scan_metrics.json` -- the last 60 scans, every sector's RVOL/range/VWAP, for the dashboard.
+- `halt_state.json` (only when halted) and `eod_summary_state.json` (same-day dedup).
+
+**Notifications** go to their own ntfy topic, `NTFY_TOPIC_ORB`, prefixed `ORB bot:`.
+
+**Tests**: `python -m pytest tests/unit` -- `tests/unit/test_orb_live.py` runs every job against a fake Alpaca client (sizing, stop placement, cancel-before-sell, stop-out reconcile, re-entry, early close, drawdown halt).
 
 ## Automation (GitHub Actions)
 
