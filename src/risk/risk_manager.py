@@ -72,24 +72,29 @@ def get_position_move_today(trading_client: TradingClient, symbol: str) -> float
     return float(position.unrealized_intraday_plpc)  # type: ignore[reportAttributeAccessIssue]
 
 
-def is_halted() -> bool:
-    if not HALT_STATE_PATH.exists():
+# path: each strategy has its own halt file (the ORB strategy's is data/orb/halt_state.json), so
+# one strategy's drawdown breach never halts the other. Defaults keep the SMA bot unchanged.
+def is_halted(path: Path | None = None) -> bool:
+    path = path or HALT_STATE_PATH
+    if not path.exists():
         return False
-    return json.loads(HALT_STATE_PATH.read_text()).get("halted", False)
+    return json.loads(path.read_text()).get("halted", False)
 
 
-def set_halted(reason: str) -> None:
-    HALT_STATE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    HALT_STATE_PATH.write_text(json.dumps({
+def set_halted(reason: str, path: Path | None = None) -> None:
+    path = path or HALT_STATE_PATH
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps({
         "halted": True,
         "reason": reason,
         "halted_at": dt.datetime.now(dt.timezone.utc).isoformat(),
     }, indent=2))
 
 
-def clear_halt() -> None:
-    if HALT_STATE_PATH.exists():
-        HALT_STATE_PATH.unlink()
+def clear_halt(path: Path | None = None) -> None:
+    path = path or HALT_STATE_PATH
+    if path.exists():
+        path.unlink()
 
 
 def get_daily_loss_level() -> str | None:
