@@ -47,7 +47,8 @@ src/
                              # circuit breaker leverage needs (intraday_check.yml)
     orb/                     # the ORB leveraged-ETF strategy's scheduled jobs (see "Live Trading (ORB ...)"):
                              # common.py (orders, native trailing stops, state, risk guards),
-                             # signal_and_entry.py, force_flat.py, eod_summary.py
+                             # signal_and_entry.py, force_flat.py, eod_summary.py,
+                             # overnight_extend.py, overnight_exit.py, macro_entry.py
   risk/
     risk_manager.py         # market-hours check, max-drawdown kill switch (persisted halt requiring
                              # manual risk_manager.clear_halt()), daily loss limit (self-clearing),
@@ -174,15 +175,24 @@ The second live strategy (also **paper**). It's an intraday **Opening Range Brea
 
 **Its own Alpaca account.** ORB trades a separate $10k paper account (`ORB_ALPACA_API_KEY` / `ORB_ALPACA_API_SECRET`). Sharing the SMA account would mix buying power (SMA already uses all of it at 2x), let one account-wide drawdown kill switch halt both bots, and blend both into one Sharpe ratio on the dashboard. Market data still uses the main `ALPACA_API_KEY`.
 
-**Intraday jobs** (America/Chicago; the market is open 08:30-15:00 CT):
+**Jobs** (America/Chicago; the market is open 08:30-15:00 CT):
 
 | CT | Job | What it does |
 |---|---|---|
+| 08:45 | `python -m src.trading.orb.overnight_exit` | sell everything held overnight (`orb-ext`, `orb-macro`) |
 | 09:30, 10:30, 11:30, 12:30 | `python -m src.trading.orb.signal_and_entry` | if flat: scan the four sectors, buy the winner, place a 2% trailing stop |
+| 13:45 | `python -m src.trading.orb.overnight_extend` | an `orb` position up >= 1.5% is kept overnight: trail widened to 5%, re-tagged `orb-ext` |
 | 14:30 | `python -m src.trading.orb.force_flat` | sell every intraday position (30 min before the close) |
+| 14:45 | `python -m src.trading.orb.macro_entry` | the session before NFP/FOMC/CPI: buy TQQQ or SQQQ to hold overnight (`orb-macro`) |
 | 15:15 | `python -m src.trading.orb.eod_summary` | equity, day/total PnL, drawdown, what's held overnight (once per day) |
 
 Every job starts the same way (`common.preflight()`): reconcile state with the broker, stop if halted, stop if the market is closed (logged as `market_closed`).
+
+**Overnight legs:**
+- **`orb-ext` (extension).** At 13:45 CT an intraday position already up at least 1.5% isn't force-flattened: its native stop is replaced with a 5% trail (2% would be knocked out by an ordinary overnight gap) and it's sold at 08:45 CT next session. In the trade log the buy stays under `orb` (it was logged at entry), the extension is a no-order `extended_overnight` row under `orb-ext`, and the sell is under `orb-ext`; a round trip whose sell is `orb-ext` counts toward the `orb-ext` leg.
+- **`orb-macro` (macro carry).** At 14:45 CT, if the next trading session has a high-impact release (`src/data/economic_calendar.py`), buy TQQQ when QQQ is above its 20-day SMA or SQQQ when below, 25% of equity on a 5% trail, sold at 08:45 CT. It skips if that ETF is already held, sizes down so extension + macro never exceed 50% of equity, and skips early-close days.
+- Alpaca trailing stops only trigger in regular hours, so overnight the 5% stop protects from the 08:30 CT open, not against the gap itself.
+- **Macro calendar upkeep.** The release dates are hardcoded (no API key, nothing to break before the open). They must be extended each year from the BLS and Fed schedules linked in that file; within 30 days of the last date, `macro_entry` sends a once-a-day reminder, and past it the macro leg simply stops trading.
 
 **Risk controls:**
 - **Native trailing stop.** The 2% stop is an Alpaca `trailing_stop` order (GTC), not something the bot polls: Alpaca ratchets it up with the price and sells for us between runs. Two consequences: a resting stop *holds* the shares, so every exit cancels the stop first (and waits for the cancel to be confirmed) or the sell is rejected; and because the stop can sell without us, every job first checks `positions.json` against the broker -- a position that's gone means the stop fired, so its fill is logged and the position forgotten. After a stop-out a later scan the same day may re-enter (each buy's `client_order_id` includes the time, so it isn't rejected as a duplicate).
@@ -199,7 +209,7 @@ Every job starts the same way (`common.preflight()`): reconcile state with the b
 
 **Notifications** go to their own ntfy topic, `NTFY_TOPIC_ORB`, prefixed `ORB bot:`.
 
-**Tests**: `python -m pytest tests/unit` -- `tests/unit/test_orb_live.py` runs every job against a fake Alpaca client (sizing, stop placement, cancel-before-sell, stop-out reconcile, re-entry, early close, drawdown halt).
+**Tests**: `python -m pytest tests/unit` -- `tests/unit/test_orb_live.py` runs every job against a fake Alpaca client (sizing, stop placement, cancel-before-sell, stop-out reconcile, re-entry, early close, drawdown halt, extension, overnight exit, macro sizing and skips).
 
 ## Automation (GitHub Actions)
 

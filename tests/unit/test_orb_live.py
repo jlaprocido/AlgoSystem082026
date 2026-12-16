@@ -12,7 +12,7 @@ from src import config
 from src.notifications import notifier
 from src.risk import risk_manager as rm
 from src.strategy import orb
-from src.trading.orb import common, eod_summary, force_flat, signal_and_entry
+from src.trading.orb import common, eod_summary, force_flat, macro_entry, overnight_exit, overnight_extend, signal_and_entry
 
 # Fake Alpaca for the ORB entrypoints: just enough of TradingClient / StockHistoricalDataClient
 # to run each job end to end, recording every call. It also enforces the one Alpaca rule that
@@ -46,8 +46,8 @@ class FakeTradingClient:
         return SimpleNamespace(is_open=self.is_open, timestamp=now,
                                next_close=now + dt.timedelta(minutes=self.minutes_left))
 
-    def get_calendar(self, _req):
-        return self.calendar
+    def get_calendar(self, req):
+        return [d for d in self.calendar if req.start <= d.date <= req.end]
 
     # --- positions ---
     def get_all_positions(self):
@@ -326,3 +326,166 @@ def test_eod_summary_sends_once_per_day(env, monkeypatch):
     eod_summary.run()
     eods = [n for n in env.notes if "EOD" in n]
     assert len(eods) == 1 and "+1.00%" in eods[0] and "56 TQQQ (orb" in eods[0]  # 10,100 * 0.25 // 45
+
+
+# --- overnight extension / exit ---
+
+def _extend(env, gain):
+    signal_and_entry.run()
+    env.tc.positions["TQQQ"]["plpc"] = gain
+    env.tc.minutes_left = 75  # 13:45 CT on a normal day
+    overnight_extend.run()
+
+
+def test_extension_replaces_trail_with_5pct_and_flips_the_leg(env):
+    _extend(env, 0.02)
+    old_stop = next(o for o in env.tc.orders.values() if o.type == "trailing_stop" and o.status.value == "replaced")
+    assert ("replace", old_stop.id) in env.tc.calls
+    (new_stop,) = stop_orders(env.tc)
+    assert new_stop.trail_percent == 5.0
+    pos = common.load_positions()["TQQQ"]
+    assert pos["leg"] == "orb-ext" and pos["hold_overnight"] and pos["trail_pct"] == 0.05
+    assert pos["stop_order_id"] == new_stop.id
+    ext = [r for r in rows(env) if r["status"] == "extended_overnight"]
+    assert len(ext) == 1 and ext[0]["strategy"] == "orb-ext"
+
+
+def test_position_below_extend_threshold_is_left_for_force_flat(env):
+    _extend(env, 0.01)
+    assert common.load_positions()["TQQQ"]["leg"] == "orb" and stop_orders(env.tc)[0].trail_percent == 2.0
+    force_flat.run()
+    assert common.load_positions() == {}
+
+
+def test_extended_position_survives_force_flat_and_is_sold_next_morning_as_orb_ext(env):
+    _extend(env, 0.02)
+    env.tc.minutes_left = 30
+    force_flat.run()  # 14:30 CT -- well, minutes_left is irrelevant to force_flat
+    assert "TQQQ" in common.load_positions()
+    env.tc.minutes_left = 375  # 08:45 CT
+    overnight_exit.run()
+    (buy,) = fills(env, "buy")
+    (sell,) = fills(env, "sell")
+    assert buy["strategy"] == "orb" and sell["strategy"] == "orb-ext"  # pairing: see README
+    assert common.load_positions() == {} and env.tc.positions == {}
+
+
+def test_overnight_exit_sells_extended_and_macro_positions_cancelling_stops_first(env):
+    for sym, leg, trail in [("SOXL", "orb-ext", 0.05), ("SQQQ", "orb-macro", 0.05)]:
+        env.tc.positions[sym] = {"qty": 10, "price": 30.0}
+        stop_id = common.place_trailing_stop(env.tc, sym, 10, trail, leg)
+        pos = common.load_positions()
+        pos[sym] = {"leg": leg, "qty": 10, "entry_price": 29.0, "entry_time": "x", "stop_order_id": stop_id,
+                    "trail_pct": trail, "hold_overnight": True}
+        common.save_positions(pos)
+    overnight_exit.run()
+    assert common.load_positions() == {} and env.tc.positions == {}
+    assert {(r["symbol"], r["strategy"]) for r in fills(env, "sell")} == {("SOXL", "orb-ext"), ("SQQQ", "orb-macro")}
+    for sym in ("SOXL", "SQQQ"):
+        cancel = next(i for i, c in enumerate(env.tc.calls) if c[0] == "cancel" and env.tc.orders[c[1]].symbol == sym)
+        assert cancel < env.tc.calls.index(("close", sym))
+
+
+def test_extension_on_early_close_day_flattens_instead(env):
+    signal_and_entry.run()
+    env.tc.positions["TQQQ"]["plpc"] = 0.05
+    env.tc.minutes_left = 20
+    overnight_extend.run()
+    assert common.load_positions() == {} and env.tc.positions == {}
+
+
+# --- macro carry ---
+
+@pytest.fixture
+def macro(env, monkeypatch):
+    today = dt.date.today()
+    env.tc.minutes_left = 15  # 14:45 CT
+    env.tc.calendar = [SimpleNamespace(date=today + dt.timedelta(days=i), close=dt.datetime.combine(
+        today + dt.timedelta(days=i), dt.time(16, 0))) for i in range(0, 5)]
+    env.events = {today + dt.timedelta(days=1): ["NFP"]}
+    monkeypatch.setattr(macro_entry.economic_calendar, "get_events_on", lambda d: env.events.get(d, []))
+    monkeypatch.setattr(macro_entry.economic_calendar, "macro_calendar_ends", lambda: today + dt.timedelta(days=365))
+    monkeypatch.setattr(macro_entry, "_qqq_prior_closes", lambda: [400.0] * 20)  # QQQ at 500 -> bull
+    return env
+
+
+def test_macro_entry_buys_tqqq_with_5pct_stop_the_session_before_an_event(macro):
+    macro_entry.run()
+    buy = next(o for o in macro.tc.orders.values() if o.type == "limit")
+    assert buy.symbol == "TQQQ" and buy.qty == 55
+    (stop,) = stop_orders(macro.tc)
+    assert stop.trail_percent == 5.0 and stop.time_in_force.value == "gtc"
+    pos = common.load_positions()["TQQQ"]
+    assert pos["leg"] == "orb-macro" and pos["hold_overnight"] and pos["trail_pct"] == 0.05
+    assert fills(macro, "buy")[0]["strategy"] == "orb-macro"
+    assert "NFP" in macro.notes[-1] and "bull" in macro.notes[-1]
+
+
+def test_macro_bear_direction_buys_sqqq(macro, monkeypatch):
+    monkeypatch.setattr(macro_entry, "_qqq_prior_closes", lambda: [600.0] * 20)
+    macro_entry.run()
+    assert "SQQQ" in common.load_positions()
+
+
+def test_macro_no_event_does_nothing(macro):
+    macro.events = {}
+    macro_entry.run()
+    assert macro.tc.orders == {} and macro.notes == []
+
+
+def test_macro_skips_when_same_symbol_already_held(macro):
+    common.save_positions({"TQQQ": {"leg": "orb-ext", "qty": 10, "entry_price": 44.0, "entry_time": "x",
+                                    "stop_order_id": None, "trail_pct": 0.05, "hold_overnight": True}})
+    macro.tc.positions["TQQQ"] = {"qty": 10, "price": 45.0}
+    macro_entry.run()
+    assert not [o for o in macro.tc.orders.values() if o.type == "limit"]
+    assert "macro_skip_same_symbol" in [r["status"] for r in rows(macro)]
+
+
+def test_macro_sizes_down_under_the_50pct_exposure_cap(macro):
+    common.save_positions({"SOXL": {"leg": "orb-ext", "qty": 100, "entry_price": 30.0, "entry_time": "x",
+                                    "stop_order_id": None, "trail_pct": 0.05, "hold_overnight": True}})
+    macro.tc.positions["SOXL"] = {"qty": 100, "price": 30.0}  # $3,000 held -> $2,000 room
+    macro_entry.run()
+    buy = next(o for o in macro.tc.orders.values() if o.type == "limit")
+    assert buy.qty == 44  # 2,000 // 45
+
+
+def test_macro_skips_when_no_room_under_the_cap(macro):
+    macro.tc.positions["SOXL"] = {"qty": 100, "price": 50.0}  # $5,000 = the whole 50%
+    common.save_positions({"SOXL": {"leg": "orb-ext", "qty": 100, "entry_price": 50.0, "entry_time": "x",
+                                    "stop_order_id": None, "trail_pct": 0.05, "hold_overnight": True}})
+    macro_entry.run()
+    assert not [o for o in macro.tc.orders.values() if o.type == "limit"]
+
+
+def test_macro_skips_on_an_early_close_day(macro):
+    today = dt.date.today()
+    macro.tc.calendar[0] = SimpleNamespace(date=today, close=dt.datetime.combine(today, dt.time(13, 0)))
+    macro_entry.run()
+    assert macro.tc.orders == {} and "macro_skip_early_close" in [r["status"] for r in rows(macro)]
+
+
+def test_macro_calendar_warning_once_per_day(macro, monkeypatch):
+    monkeypatch.setattr(macro_entry.economic_calendar, "macro_calendar_ends", lambda: dt.date.today() + dt.timedelta(days=10))
+    macro.events = {}
+    macro_entry.run()
+    macro_entry.run()
+    assert len([n for n in macro.notes if "macro calendar ends" in n]) == 1
+
+
+def test_macro_entry_checks_drawdown(macro):
+    macro.tc.equity, macro.tc.history = 8_000.0, [10_000.0]
+    macro_entry.run()
+    assert rm.is_halted(path=common.HALT_PATH) and macro.tc.orders == {}
+
+
+def test_qqq_prior_closes_excludes_today(monkeypatch):
+    import pandas as pd
+    today = dt.date.today()
+    days = [today - dt.timedelta(days=i) for i in range(3, -1, -1)]
+    # Alpaca daily bars are stamped at midnight ET (04:00/05:00 UTC)
+    df = pd.DataFrame({"timestamp": [pd.Timestamp(d, tz=orb.EXCHANGE_TZ).tz_convert("UTC") for d in days],
+                       "close": [1.0, 2.0, 3.0, 99.0]})
+    monkeypatch.setattr(macro_entry, "get_bars", lambda *a, **k: df)
+    assert macro_entry._qqq_prior_closes() == [1.0, 2.0, 3.0]
