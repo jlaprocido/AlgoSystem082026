@@ -1,8 +1,8 @@
 name: Publish Dashboard
 
-# Builds the static dashboard and deploys it to GitHub Pages. Called as the last job of
-# run_daily.yml, intraday_check.yml and eod_summary.yml (workflow_call), or run by hand
-# (workflow_dispatch) to refresh the page without trading.
+# Builds the static dashboards (SMA at /, ORB at /orb/) and deploys them to GitHub Pages as one
+# artifact. Called as the last job of run_daily.yml, intraday_check.yml, eod_summary.yml and every
+# orb_*.yml (workflow_call), or run by hand (workflow_dispatch) to refresh without trading.
 #
 # Why this is its own workflow: deploy-pages failed on roughly 1 in 4 runs with "Found 0
 # artifact(s)" -- the artifact had uploaded and finalized a second earlier, but GitHub's
@@ -44,6 +44,18 @@ jobs:
           ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
           ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
         run: python -m src.dashboard.build_dashboard
+
+      # the ORB strategy's page (public/orb/) -- same artifact, same deploy. It never fails the
+      # build: with no ORB keys yet it writes a "Not live yet" page, so the SMA page always ships.
+      # continue-on-error is the backstop for a failure before its own try/except (e.g. an import)
+      - name: Build ORB dashboard
+        continue-on-error: true
+        env:
+          ALPACA_API_KEY: ${{ secrets.ALPACA_API_KEY }}
+          ALPACA_API_SECRET: ${{ secrets.ALPACA_API_SECRET }}
+          ORB_ALPACA_API_KEY: ${{ secrets.ORB_ALPACA_API_KEY }}
+          ORB_ALPACA_API_SECRET: ${{ secrets.ORB_ALPACA_API_SECRET }}
+        run: python -m src.dashboard.build_orb_dashboard
 
       - uses: actions/configure-pages@v6.0.0
 
